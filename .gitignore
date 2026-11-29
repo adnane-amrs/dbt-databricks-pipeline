@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Logs and local editor settings
+logs/
+.vscode/
+
+# Secrets and local credentials
+.env
+profiles.yml
