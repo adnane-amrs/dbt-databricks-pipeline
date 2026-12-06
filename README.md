@@ -32,6 +32,7 @@ raw.jobs.raw_job_skills   ──► staging.stg_job_skills
 .
 ├── analytics/                  # the dbt project
 │   ├── dbt_project.yml
+│   ├── analyses/               # Jinja examples (not materialized)
 │   └── models/
 │       ├── sources.yml         # raw tables
 │       └── staging/
@@ -47,6 +48,17 @@ raw.jobs.raw_job_skills   ──► staging.stg_job_skills
 
 ### `stg_job_postings`
 One row per posting per scrape day. Rows flagged with `error` by the scraper are removed. Company names are trimmed, the `via ` prefix is stripped from the posting platform (`source_platform`), and `search_time` is renamed `searched_at`.
+
+The raw `job_extensions_raw` JSON array is parsed and turned into boolean flags, generated with a Jinja loop over a list of keywords at the top of the model:
+
+| Column | True when the posting lists... |
+|---|---|
+| `has_no_degree_mentioned` | No degree mentioned |
+| `has_health_insurance` | Health insurance |
+| `has_dental_insurance` | Dental insurance |
+| `has_paid_time_off` | Paid time off |
+
+To add another flag, add its exact text to the `extension_keywords` list in [`stg_job_postings.sql`](analytics/models/staging/stg_job_postings.sql) and describe the new column in `staging.yml`.
 
 ### `stg_job_skills`
 One row per `(job_id, skill_keyword)` pair. Skill keywords are trimmed.
@@ -91,6 +103,22 @@ dbt build
 ```
 
 Models are created in the target catalog under schemas named `<schema>_<custom schema>`, for example `dev.default_staging`.
+
+## Exploring the data in VS Code
+
+Databricks is connected to VS Code through the [SQLTools](https://marketplace.visualstudio.com/items?itemName=mtxr.sqltools) extension with the Databricks driver. It is used to browse the catalogs and run ad-hoc queries against the raw data and the dbt models without leaving the editor.
+
+![SQLTools connections in VS Code: dev, prod and raw](docs/images/sqltools-connections.png)
+
+The dbt staging models appear as views in the `dev` catalog, under the `default_staging` schema:
+
+![dev catalog in SQLTools showing the stg_job_postings and stg_job_skills views](docs/images/dev-staging-views.png)
+
+| Connection | Catalog | Used for |
+|---|---|---|
+| `raw` | `raw` | Source tables loaded by the scraper |
+| `dev` | `dev` | dbt models built for development |
+| `prod` | `prod` | Production models |
 
 ## Useful commands
 
