@@ -4,7 +4,7 @@ A dbt project that transforms scraped job-posting data stored in Databricks into
 
 ## Overview
 
-Raw job postings and their extracted skills live in a Databricks catalog (`raw.jobs`). This project reads them as dbt sources and builds a staging layer on top: renaming columns, trimming text, and dropping rows where the scraper reported an error.
+Raw job postings and their extracted skills live in a Databricks catalog (`raw.jobs`). This project reads them as dbt sources and builds a staging layer on top: renaming columns, trimming text, parsing salary text and benefits, and dropping rows where the scraper reported an error.
 
 ```
 raw.jobs.raw_job_postings ──► staging.stg_job_postings
@@ -32,7 +32,9 @@ raw.jobs.raw_job_skills   ──► staging.stg_job_skills
 .
 ├── analytics/                  # the dbt project
 │   ├── dbt_project.yml
+│   ├── packages.yml            # dbt packages (dbt_utils)
 │   ├── analyses/               # Jinja examples (not materialized)
+│   ├── macros/                 # reusable Jinja macros
 │   └── models/
 │       ├── sources.yml         # raw tables
 │       └── staging/
@@ -60,10 +62,31 @@ The raw `job_extensions_raw` JSON array is parsed and turned into boolean flags,
 
 To add another flag, add its exact text to the `extension_keywords` list in [`stg_job_postings.sql`](analytics/models/staging/stg_job_postings.sql) and describe the new column in `staging.yml`.
 
+#### Salary parsing
+The free-text `job_salary` is split into structured columns:
+
+| Column | Meaning |
+|---|---|
+| `salary_min` | Lower bound, with `K` and `M` suffixes expanded |
+| `salary_max` | Upper bound (equals `salary_min` for a single value) |
+| `salary_avg` | Midpoint of the two |
+| `salary_period` | `year`, `month`, `week`, `day` or `hour` |
+| `salary_currency` | Currency marker, defaulting to `USD` when a salary has none |
+
+Values are not converted between pay periods or currencies, so filter on `salary_period` and `salary_currency` before comparing or aggregating. Ranges are currently split on a plain hyphen (`-`).
+
 ### `stg_job_skills`
 One row per `(job_id, skill_keyword)` pair. Skill keywords are trimmed.
 
 Column descriptions are defined in [`staging.yml`](analytics/models/staging/staging.yml) and written to Databricks as comments (`persist_docs` is enabled).
+
+## Macros
+
+| Macro | Purpose |
+|---|---|
+| `parse_salary(part)` | Parses the `min` or `max` bound out of the salary text |
+| `slugify(text)` | Turns a keyword into a column-name suffix (`Paid time off` → `paid_time_off`) |
+| `generate_schema_name` | Uses custom schema names as written (`staging`, not `default_staging`) |
 
 ## Getting started
 
@@ -76,6 +99,9 @@ Column descriptions are defined in [`staging.yml`](analytics/models/staging/stag
 ### 1. Install dependencies
 ```bash
 uv sync
+cd analytics
+dbt deps        # install dbt packages
+cd ..
 ```
 
 ### 2. Configure your connection
@@ -102,7 +128,7 @@ dbt debug
 dbt build
 ```
 
-Models are created in the target catalog under schemas named `<schema>_<custom schema>`, for example `dev.default_staging`.
+Models are created in the target catalog under the schema set for their layer, for example `dev.staging`.
 
 ## Exploring the data in VS Code
 
@@ -110,7 +136,7 @@ Databricks is connected to VS Code through the [SQLTools](https://marketplace.vi
 
 ![SQLTools connections in VS Code: dev, prod and raw](docs/images/sqltools-connections.png)
 
-The dbt staging models appear as views in the `dev` catalog, under the `default_staging` schema:
+The dbt staging models appear as views in the `dev` catalog:
 
 ![dev catalog in SQLTools showing the stg_job_postings and stg_job_skills views](docs/images/dev-staging-views.png)
 
