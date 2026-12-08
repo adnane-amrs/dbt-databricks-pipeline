@@ -21,8 +21,7 @@ cleaned AS (
     job_title,
     TRIM(company_name) AS company_name,
     job_location,
-    TRIM(REGEXP_REPLACE(job_via, '^via ', '')) 
-    AS source_platform,
+    TRIM(REGEXP_REPLACE(job_via, '^via ', '')) AS source_platform,
     job_posted_at,
     job_salary,
     job_schedule_type,
