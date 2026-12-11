@@ -91,5 +91,10 @@ models:
         description: Job carrying the skill; every value exists in fct_job_postings.
       - name: skill_id
         description: Skill observed on the job; every value exists in dim_skill.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_skill')
+                field: skill_id
       - name: skill_keyword
         description: Raw skill keyword, trimmed upstream.
