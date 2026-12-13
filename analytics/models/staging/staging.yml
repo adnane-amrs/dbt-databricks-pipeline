@@ -6,6 +6,8 @@ models:
     columns:
       - name: job_id
         description: The scraper's posting id. Not unique at this grain - one row per posting per scrape day.
+        data_tests:
+          - not_null
       - name: search_term
         description: The role the scraper searched for; three values by construction.
         data_tests:
@@ -42,8 +44,12 @@ models:
         description: Raw salary text as scraped; parsed into the salary_* columns.
       - name: salary_min
         description: Lower bound parsed from job_salary (first segment of the range), with K and M suffixes expanded. Null when no number can be read.
+        data_tests:
+          - non_negative
       - name: salary_max
         description: Upper bound parsed from job_salary (last segment of the range). A single value is its own range, so it equals salary_min.
+        data_tests:
+          - non_negative
       - name: salary_avg
         description: >
           The standard salary measure - the midpoint of salary_min and salary_max

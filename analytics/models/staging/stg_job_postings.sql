@@ -7,7 +7,8 @@
 WITH source AS (
     SELECT * 
     FROM {{ source('jobs', 'raw_job_postings') }}
-    WHERE error is not TRUE
+    WHERE error is not TRUE 
+        AND job_id IS NOT NULL
 ),
 parsed AS (
     SELECT 
@@ -56,3 +57,7 @@ FROM parsed
 )
 SELECT * 
 FROM cleaned
+QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY job_id
+    ORDER BY searched_at DESC 
+) = 1
