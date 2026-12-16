@@ -26,3 +26,5 @@ models:
 seeds: 
   analytics: 
     +schema: seeds
+vars:
+  as_of: '2026-01-01'
