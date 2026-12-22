@@ -1,29 +1,43 @@
 # dbt + Databricks Pipeline
 
-A dbt project that transforms scraped job-posting data stored in Databricks into clean, documented models ready for analysis.
+A dbt project that turns scraped job-posting data stored in Databricks into a documented, tested star schema, used to answer questions such as which skills are most in demand and how salaries compare.
 
 ## Overview
 
-Raw job postings and their extracted skills live in a Databricks catalog (`raw.jobs`). This project reads them as dbt sources and builds a staging layer on top: renaming columns, trimming text, parsing salary text and benefits, and dropping rows where the scraper reported an error.
+Raw job postings and their extracted skills live in a Databricks catalog (`raw.jobs`). The project reads them as dbt sources and builds three layers on top:
 
 ```
-raw.jobs.raw_job_postings ──► staging.stg_job_postings
-raw.jobs.raw_job_skills   ──► staging.stg_job_skills
+raw.jobs.raw_job_postings ─► stg_job_postings ─────────────► fct_job_postings ─► dim_company
+                                    │                                │
+                                    └─► stg_job_postings_current     └─► bridge_job_skills
+                                              │                              ▲
+                                              └─► job_postings_snapshot      │
+raw.jobs.raw_job_skills ───► stg_job_skills ──┬──────────────────────────────┘
+                                              └─► int_skill_observations ─► dim_skill ◄─ seed: skill_categories
 ```
+
+*Staging cleans, intermediate thinks, marts serve.*
 
 ## Project status
 
-| Layer | Status |
+| Area | Status |
 |---|---|
 | Sources | Done: `raw_job_postings`, `raw_job_skills` |
-| Staging | Done: `stg_job_postings`, `stg_job_skills` |
-| Intermediate | Planned |
-| Marts | Planned |
+| Staging | Done: cleaning, salary parsing, benefit flags |
+| Intermediate | Done: `int_skill_observations` |
+| Marts | Built, one open issue (see [Known issues](#known-issues-and-next-steps)) |
+| Seeds | Done: `skill_categories` (1,422 skills) |
+| Macros and packages | Done: 3 macros, `dbt_utils` |
+| Tests | Generic, singular and unit tests written |
+| Snapshots | Configured: `job_postings_snapshot` |
+| Analyses | `in_demand_skills`, `jinja_example` |
+| Documentation | Descriptions persisted to Databricks, `dbt docs` supported |
 
 ## Tech stack
 
 - [dbt Core](https://docs.getdbt.com/) with the [dbt-databricks](https://github.com/databricks/dbt-databricks) adapter
 - Databricks SQL warehouse (Unity Catalog)
+- [dbt_utils](https://github.com/dbt-labs/dbt-utils) package
 - Python 3.13 with [uv](https://docs.astral.sh/uv/) for dependency management
 
 ## Repository structure
@@ -32,67 +46,83 @@ raw.jobs.raw_job_skills   ──► staging.stg_job_skills
 .
 ├── analytics/                  # the dbt project
 │   ├── dbt_project.yml
-│   ├── packages.yml            # dbt packages (dbt_utils)
-│   ├── analyses/               # Jinja examples (not materialized)
-│   ├── macros/                 # reusable Jinja macros
-│   └── models/
-│       ├── sources.yml         # raw tables
-│       └── staging/
-│           ├── staging.yml     # model and column descriptions
-│           ├── stg_job_postings.sql
-│           └── stg_job_skills.sql
+│   ├── packages.yml            # dbt_utils
+│   ├── models/
+│   │   ├── sources.yml
+│   │   ├── staging/            # stg_job_postings, stg_job_skills, stg_job_postings_current
+│   │   ├── intermediate/       # int_skill_observations
+│   │   └── marts/              # fct_job_postings, dim_company, dim_skill, bridge_job_skills
+│   ├── seeds/                  # skill_categories.csv
+│   ├── snapshots/              # job_postings_snapshot
+│   ├── macros/                 # parse_salary, slugify, generate_schema_name
+│   ├── tests/                  # singular tests and tests/generic/
+│   └── analyses/               # ad-hoc analytical queries
+├── docs/images/                # screenshots used in this README
 ├── src/                        # Python package stub
-├── pyproject.toml              # dependencies
+├── pyproject.toml
 └── uv.lock
 ```
 
 ## Models
 
-### `stg_job_postings`
-One row per posting per scrape day. Rows flagged with `error` by the scraper are removed. Company names are trimmed, the `via ` prefix is stripped from the posting platform (`source_platform`), and `search_time` is renamed `searched_at`.
+### Staging
+**`stg_job_postings`**: one row per posting per scrape day. Rows flagged with `error` by the scraper are removed. Company names are trimmed, the `via ` prefix is stripped from the platform name (`source_platform`), and `search_time` becomes `searched_at`.
 
-The raw `job_extensions_raw` JSON array is parsed and turned into boolean flags, generated with a Jinja loop over a list of keywords at the top of the model:
+- **Benefit flags** are generated with a Jinja loop over a keyword list at the top of the model: `has_no_degree_mentioned`, `has_health_insurance`, `has_dental_insurance`, `has_paid_time_off`. To add one, add its exact text to `extension_keywords` and describe the new column in `staging.yml`.
+- **Salary parsing** turns the free-text `job_salary` into `salary_min`, `salary_max`, `salary_avg`, `salary_period` and `salary_currency` (defaults to `USD` when no marker is present). Values are not converted between periods or currencies, so filter on `salary_period` and `salary_currency` before aggregating. Ranges are split on a plain hyphen (`-`).
 
-| Column | True when the posting lists... |
-|---|---|
-| `has_no_degree_mentioned` | No degree mentioned |
-| `has_health_insurance` | Health insurance |
-| `has_dental_insurance` | Dental insurance |
-| `has_paid_time_off` | Paid time off |
+**`stg_job_skills`**: one row per `(job_id, skill_keyword)`, keywords trimmed.
 
-To add another flag, add its exact text to the `extension_keywords` list in [`stg_job_postings.sql`](analytics/models/staging/stg_job_postings.sql) and describe the new column in `staging.yml`.
+**`stg_job_postings_current`**: ephemeral model that keeps the latest scrape per `job_id` up to the `as_of` variable (default `2026-01-01`, set in `dbt_project.yml`). It is the source for the snapshot.
 
-#### Salary parsing
-The free-text `job_salary` is split into structured columns:
+### Intermediate
+**`int_skill_observations`**: re-grains skills from one row per (job, keyword) to one row per skill, with `postings_with_skill`.
 
-| Column | Meaning |
-|---|---|
-| `salary_min` | Lower bound, with `K` and `M` suffixes expanded |
-| `salary_max` | Upper bound (equals `salary_min` for a single value) |
-| `salary_avg` | Midpoint of the two |
-| `salary_period` | `year`, `month`, `week`, `day` or `hour` |
-| `salary_currency` | Currency marker, defaulting to `USD` when a salary has none |
+### Marts
+| Model | Grain | Notes |
+|---|---|---|
+| `fct_job_postings` | one row per job posting | salary, benefits and job attributes |
+| `dim_company` | one row per company | `total_job_postings`, `avg_salary_year` (USD, yearly only) |
+| `dim_skill` | one row per skill | taxonomy from the seed plus `postings_with_skill` |
+| `bridge_job_skills` | one row per (job, skill keyword) | links jobs to skills, restricted to jobs in the fact table |
 
-Values are not converted between pay periods or currencies, so filter on `salary_period` and `salary_currency` before comparing or aggregating. Ranges are currently split on a plain hyphen (`-`).
-
-### `stg_job_skills`
-One row per `(job_id, skill_keyword)` pair. Skill keywords are trimmed.
-
-Column descriptions are defined in [`staging.yml`](analytics/models/staging/staging.yml) and written to Databricks as comments (`persist_docs` is enabled).
+Column descriptions live in `staging.yml`, `intermediate.yml` and `marts.yml` and are written to Databricks as comments (`persist_docs`).
 
 ## Macros
 
 | Macro | Purpose |
 |---|---|
-| `parse_salary(part)` | Parses the `min` or `max` bound out of the salary text |
-| `slugify(text)` | Turns a keyword into a column-name suffix (`Paid time off` → `paid_time_off`) |
+| `parse_salary(part)` | Parses the `min` or `max` bound from the salary text |
+| `slugify(text)` | Turns a keyword into a column suffix (`Paid time off` → `paid_time_off`) |
 | `generate_schema_name` | Uses custom schema names as written (`staging`, not `default_staging`) |
+
+## Testing
+
+| Type | Examples |
+|---|---|
+| Generic (built in) | `unique`, `not_null`, `accepted_values` (`search_term`, `job_schedule_type`), `relationships` (bridge to fact and dimensions) |
+| Generic (custom) | `non_negative`, applied to the salary columns (`tests/generic/`) |
+| Singular | `assert_salaries_sane`: warns on yearly USD salaries of 100k or more |
+| Unit | `test_parse_salary_shape`: checks salary parsing on a range, a single value and no salary |
+
+```bash
+dbt test
+dbt test --select "test_type:unit"
+```
+
+## Snapshots
+
+`job_postings_snapshot` keeps the history of each posting (SCD type 2) using the `check` strategy on job and salary attributes and `searched_at` as the data time. Run it with `dbt snapshot`.
+
+## Analyses
+
+- `in_demand_skills`: share of postings that mention each skill, optionally for one role (`--vars '{job_title: "Data Engineer"}'`). Run it with `dbt show --select in_demand_skills`.
+- `jinja_example`: posting counts per search term, built with a Jinja loop and `dbt_utils.get_column_values`.
 
 ## Getting started
 
 ### Prerequisites
-- Python 3.13+
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- Python 3.13+ and [uv](https://docs.astral.sh/uv/getting-started/installation/)
 - A Databricks workspace with a SQL warehouse and the raw tables available
 - A Databricks personal access token with **write** access to SQL (a read-only token cannot create schemas or views)
 
@@ -100,8 +130,7 @@ Column descriptions are defined in [`staging.yml`](analytics/models/staging/stag
 ```bash
 uv sync
 cd analytics
-dbt deps        # install dbt packages
-cd ..
+dbt deps
 ```
 
 ### 2. Configure your connection
@@ -123,16 +152,25 @@ databricks:
 
 ### 3. Check the connection and build
 ```bash
-cd analytics
 dbt debug
+dbt seed
 dbt build
 ```
 
-Models are created in the target catalog under the schema set for their layer, for example `dev.staging`.
+Models are created in the target catalog under the schema of their layer: `dev.staging`, `dev.intermediate`, `dev.marts`.
+
+## Useful commands
+
+```bash
+dbt ls                                   # list models, tests and sources
+dbt build                                # seeds, models and tests
+dbt snapshot                             # update the snapshot
+dbt docs generate && dbt docs serve      # browse the documentation (add --port 8081 if 8080 is taken)
+```
 
 ## Exploring the data in VS Code
 
-Databricks is connected to VS Code through the [SQLTools](https://marketplace.visualstudio.com/items?itemName=mtxr.sqltools) extension with the Databricks driver. It is used to browse the catalogs and run ad-hoc queries against the raw data and the dbt models without leaving the editor.
+Databricks is connected to VS Code through the [SQLTools](https://marketplace.visualstudio.com/items?itemName=mtxr.sqltools) extension with the Databricks driver, to browse catalogs and run ad-hoc queries without leaving the editor.
 
 ![SQLTools connections in VS Code: dev, prod and raw](docs/images/sqltools-connections.png)
 
@@ -146,13 +184,13 @@ The dbt staging models appear as views in the `dev` catalog:
 | `dev` | `dev` | dbt models built for development |
 | `prod` | `prod` | Production models |
 
-## Useful commands
+## Known issues and next steps
 
-```bash
-dbt ls          # list models and sources
-dbt build       # run models and tests
-dbt docs generate && dbt docs serve   # browse the documentation
-```
+- **`fct_job_postings` is not de-duplicated yet.** It is described as one row per job (latest scrape wins), but it still reads every scrape row from staging, so `unique` and `not_null` on `job_id` fail. The fix is to keep the latest row per `job_id` and decide how to handle rows with no `job_id`.
+- Ranges in the salary parser are split on a plain hyphen, so an en-dash (`–`) is not recognised.
+- `job_schedule_type` has values outside the accepted list (the test is set to warn).
+- `assert_salaries_sane` reads `dev.staging.stg_job_postings` directly instead of `ref()`.
+- Planned: more marts and analyses (salary comparisons, top skills per role), and a `prod` target run.
 
 ## Security
 
