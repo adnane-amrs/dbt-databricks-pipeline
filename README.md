@@ -25,7 +25,7 @@ raw.jobs.raw_job_skills ───► stg_job_skills ──┬──────�
 | Sources | Done: `raw_job_postings`, `raw_job_skills` |
 | Staging | Done: cleaning, salary parsing, benefit flags |
 | Intermediate | Done: `int_skill_observations` |
-| Marts | Built, one open issue (see [Known issues](#known-issues-and-next-steps)) |
+| Marts | Built; `fct_job_postings` is incremental and de-duplicated (see [Known issues](#known-issues-and-next-steps)) |
 | Seeds | Done: `skill_categories` (1,422 skills) |
 | Macros and packages | Done: 3 macros, `dbt_utils` |
 | Tests | Generic, singular and unit tests written |
@@ -81,10 +81,12 @@ raw.jobs.raw_job_skills ───► stg_job_skills ──┬──────�
 ### Marts
 | Model | Grain | Notes |
 |---|---|---|
-| `fct_job_postings` | one row per job posting | salary, benefits and job attributes |
+| `fct_job_postings` | one row per job posting, latest scrape wins | incremental (`merge` on `job_id`); salary, benefits and job attributes |
 | `dim_company` | one row per company | `total_job_postings`, `avg_salary_year` (USD, yearly only) |
 | `dim_skill` | one row per skill | taxonomy from the seed plus `postings_with_skill` |
 | `bridge_job_skills` | one row per (job, skill keyword) | links jobs to skills, restricted to jobs in the fact table |
+
+**Incremental loading.** `fct_job_postings` keeps the most recent scrape of each job (`ROW_NUMBER()` over `job_id` ordered by `searched_at`). On later runs it only reads rows with a `search_date` newer than the latest one already loaded, and merges them on `job_id`, so re-scraped jobs are updated in place and new jobs are inserted. Use `dbt run --select fct_job_postings --full-refresh` to rebuild it from scratch.
 
 Column descriptions live in `staging.yml`, `intermediate.yml` and `marts.yml` and are written to Databricks as comments (`persist_docs`).
 
@@ -186,7 +188,8 @@ The dbt staging models appear as views in the `dev` catalog:
 
 ## Known issues and next steps
 
-- **`fct_job_postings` is not de-duplicated yet.** It is described as one row per job (latest scrape wins), but it still reads every scrape row from staging, so `unique` and `not_null` on `job_id` fail. The fix is to keep the latest row per `job_id` and decide how to handle rows with no `job_id`.
+- **Rows with no `job_id`:** `fct_job_postings` now keeps one row per `job_id`, but postings with a null `job_id` collapse into a single row, so `not_null` on `job_id` can still fail. Decide whether to filter them out.
+- **Incremental edge case:** a job re-scraped on the same `search_date` as the latest loaded date is not picked up until a later date arrives or you run `--full-refresh`.
 - Ranges in the salary parser are split on a plain hyphen, so an en-dash (`–`) is not recognised.
 - `job_schedule_type` has values outside the accepted list (the test is set to warn).
 - `assert_salaries_sane` reads `dev.staging.stg_job_postings` directly instead of `ref()`.
