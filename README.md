@@ -86,7 +86,7 @@ raw.jobs.raw_job_skills ───► stg_job_skills ──┬──────�
 | `dim_skill` | one row per skill | taxonomy from the seed plus `postings_with_skill` |
 | `bridge_job_skills` | one row per (job, skill keyword) | links jobs to skills, restricted to jobs in the fact table |
 
-**Incremental loading.** `fct_job_postings` keeps the most recent scrape of each job (`ROW_NUMBER()` over `job_id` ordered by `searched_at`). On later runs it only reads rows with a `search_date` newer than the latest one already loaded, and merges them on `job_id`, so re-scraped jobs are updated in place and new jobs are inserted. Use `dbt run --select fct_job_postings --full-refresh` to rebuild it from scratch.
+**Incremental loading.** `fct_job_postings` keeps the most recent scrape of each job (`ROW_NUMBER()` over `job_id` ordered by `searched_at`). On later runs it only reads rows with a `search_date` on or after the latest one already loaded, and merges them on `job_id`, so re-scraped jobs are updated in place and new jobs are inserted. Use `dbt run --select fct_job_postings --full-refresh` to rebuild it from scratch.
 
 Column descriptions live in `staging.yml`, `intermediate.yml` and `marts.yml` and are written to Databricks as comments (`persist_docs`).
 
@@ -188,8 +188,7 @@ The dbt staging models appear as views in the `dev` catalog:
 
 ## Known issues and next steps
 
-- **Rows with no `job_id`:** `fct_job_postings` now keeps one row per `job_id`, but postings with a null `job_id` collapse into a single row, so `not_null` on `job_id` can still fail. Decide whether to filter them out.
-- **Incremental edge case:** a job re-scraped on the same `search_date` as the latest loaded date is not picked up until a later date arrives or you run `--full-refresh`.
+- **Rows with no `job_id`:** `fct_job_postings` filters out postings with a null `job_id`, so they are not in the fact table (a merge can't match a null key). Remove the `WHERE job_id IS NOT NULL` filter if you need them, but `not_null` on `job_id` will then fail.
 - Ranges in the salary parser are split on a plain hyphen, so an en-dash (`–`) is not recognised.
 - `job_schedule_type` has values outside the accepted list (the test is set to warn).
 - `assert_salaries_sane` reads `dev.staging.stg_job_postings` directly instead of `ref()`.

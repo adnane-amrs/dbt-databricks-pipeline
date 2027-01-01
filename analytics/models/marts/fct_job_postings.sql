@@ -30,9 +30,10 @@ SELECT
     has_paid_time_off,
     has_no_degree_mentioned
 FROM job_postings
+WHERE job_id IS NOT NULL
 
 {% if is_incremental() %}
-WHERE search_date > (SELECT MAX(search_date) FROM {{ this }})
+  AND search_date >= (SELECT MAX(search_date) FROM {{ this }})
 {% endif %}
 
 QUALIFY ROW_NUMBER() OVER (
